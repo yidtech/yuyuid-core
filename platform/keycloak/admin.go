@@ -363,10 +363,20 @@ func (a *AdminClient) ClientUUID(ctx context.Context, clientID string) (string, 
 	return "", ErrClientNotFound
 }
 
-// UserClientRoles lists the client roles mapped directly to the user (not composite or
-// group expansion) for the client with internal id clientUUID.
+// UserClientRoles lists the client roles mapped directly to the user (not via groups or composites).
+// Only direct mappings can be removed with RemoveUserClientRoles.
 func (a *AdminClient) UserClientRoles(ctx context.Context, userID, clientUUID string) ([]string, error) {
-	status, _, data, err := a.do(ctx, http.MethodGet, a.userClientRolesPath(userID, clientUUID), nil)
+	return a.userClientRoles(ctx, a.userClientRolesPath(userID, clientUUID), "user roles")
+}
+
+// UserEffectiveClientRoles lists every client role the user holds: direct mappings, roles inherited
+// from groups and the roles composite roles expand to (what ends up in the access token).
+func (a *AdminClient) UserEffectiveClientRoles(ctx context.Context, userID, clientUUID string) ([]string, error) {
+	return a.userClientRoles(ctx, a.userClientRolesPath(userID, clientUUID)+"/composite", "user effective roles")
+}
+
+func (a *AdminClient) userClientRoles(ctx context.Context, path, what string) ([]string, error) {
+	status, _, data, err := a.do(ctx, http.MethodGet, path, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -375,11 +385,11 @@ func (a *AdminClient) UserClientRoles(ctx context.Context, userID, clientUUID st
 	case http.StatusNotFound:
 		return nil, ErrUserNotFound
 	default:
-		return nil, unexpected("user roles", status)
+		return nil, unexpected(what, status)
 	}
 	var roles []RoleRef
 	if err := json.Unmarshal(data, &roles); err != nil {
-		return nil, fmt.Errorf("%w: user roles decode", ErrAdminUnavailable)
+		return nil, fmt.Errorf("%w: %s decode", ErrAdminUnavailable, what)
 	}
 	names := make([]string, 0, len(roles))
 	for _, r := range roles {

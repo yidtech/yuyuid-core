@@ -34,6 +34,11 @@ func TestClientRoleMappings(t *testing.T) {
 			roleGets.Add(1)
 			name := r.URL.Path[len("/admin/realms/yuyuid/clients/c-uuid/roles/"):]
 			_ = json.NewEncoder(w).Encode(roles[name])
+		case r.URL.Path == mappingPath+"/composite" && r.Method == http.MethodGet:
+			// effective = direct + a role inherited from a group
+			mu.Lock()
+			defer mu.Unlock()
+			_ = json.NewEncoder(w).Encode(append(slices.Clone(mapped), RoleRef{ID: "r-op", Name: "user:business:operator"}))
 		case r.URL.Path == "/admin/realms/yuyuid/clients/c-uuid/roles/missing":
 			w.WriteHeader(http.StatusNotFound)
 		case r.URL.Path == mappingPath:
@@ -94,6 +99,13 @@ func TestClientRoleMappings(t *testing.T) {
 	}
 	if err := a.AddUserClientRoles(ctx, "u1", id); err != nil {
 		t.Fatalf("empty add should be a no-op: %v", err)
+	}
+	eff, err := a.UserEffectiveClientRoles(ctx, "u1", id)
+	if err != nil || !slices.Contains(eff, "user:business:operator") || !slices.Contains(eff, "user:business:owner") {
+		t.Fatalf("UserEffectiveClientRoles = %v, %v", eff, err)
+	}
+	if _, err := a.UserEffectiveClientRoles(ctx, "ghost", id); !errors.Is(err, ErrUserNotFound) {
+		t.Fatalf("effective roles of unknown user: %v", err)
 	}
 	if _, err := a.UserClientRoles(ctx, "ghost", id); !errors.Is(err, ErrUserNotFound) {
 		t.Fatalf("unknown user err = %v", err)
