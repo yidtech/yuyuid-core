@@ -61,6 +61,8 @@ type VerifiedClaims struct {
 	SessionID     string
 	Scope         string
 	Roles         []string
+	// ResourceRoles are the client roles per client id (resource_access). Nil when absent.
+	ResourceRoles map[string][]string
 }
 
 // Cache is the shared (L2) JWKS cache. Implementations must be safe for concurrent use.
@@ -132,6 +134,9 @@ type tokenClaims struct {
 	RealmAccess       struct {
 		Roles []string `json:"roles"`
 	} `json:"realm_access"`
+	ResourceAccess map[string]struct {
+		Roles []string `json:"roles"`
+	} `json:"resource_access"`
 }
 
 // Verify validates rawToken and returns its identity claims.
@@ -202,6 +207,7 @@ func (v *Verifier) Verify(ctx context.Context, rawToken string) (VerifiedClaims,
 		SessionID:     strings.TrimSpace(claims.SessionID),
 		Scope:         strings.TrimSpace(claims.Scope),
 		Roles:         claims.RealmAccess.Roles,
+		ResourceRoles: resourceRoles(claims.ResourceAccess),
 	}, nil
 }
 
@@ -393,4 +399,17 @@ func rsaPublicKey(nB64, eB64 string) (*rsa.PublicKey, error) {
 		N: new(big.Int).SetBytes(nb),
 		E: e,
 	}, nil
+}
+
+func resourceRoles(in map[string]struct {
+	Roles []string `json:"roles"`
+}) map[string][]string {
+	if len(in) == 0 {
+		return nil
+	}
+	out := make(map[string][]string, len(in))
+	for client, access := range in {
+		out[client] = access.Roles
+	}
+	return out
 }

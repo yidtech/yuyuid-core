@@ -15,6 +15,9 @@ type Principal struct {
 	SessionID string   `json:"session_id,omitempty"`
 	Scope     string   `json:"scope,omitempty"`
 	Roles     []string `json:"roles,omitempty"`
+	// Permissions are the client roles of the configured resource client
+	// (config.Keycloak.ResourceClient), i.e. resource_access[<client>].roles.
+	Permissions []string `json:"permissions,omitempty"`
 }
 
 func setUser(c *fiber.Ctx, p *Principal) {

@@ -38,7 +38,7 @@ func RequireAuth(cfg *config.Config, db *gorm.DB, verifier TokenVerifier) fiber.
 			if err != nil {
 				return authFailure(c, err)
 			}
-			principal = principalFromClaims(claims)
+			principal = principalFromClaims(claims, cfg.Keycloak.ResourceClient)
 		} else {
 			principal = authenticateDev(c, cfg)
 		}
@@ -73,6 +73,29 @@ func RequireRoles(roles ...string) fiber.Handler {
 	}
 }
 
+// RequirePermission guards a route by permissions (client roles of the configured resource
+// client). Every key must be present. Chain it after RequireAuth.
+func RequirePermission(keys ...string) fiber.Handler {
+	return func(c *fiber.Ctx) error {
+		u := User(c)
+		if u == nil {
+			return response.Unauthorized("auth.headers.token.notfound")
+		}
+		for _, k := range keys {
+			if !slices.Contains(u.Permissions, k) {
+				return response.Forbidden("auth.permission.denied")
+			}
+		}
+		return c.Next()
+	}
+}
+
+// HasPermission reports whether the authenticated caller holds the permission key.
+func HasPermission(c *fiber.Ctx, key string) bool {
+	u := User(c)
+	return u != nil && slices.Contains(u.Permissions, key)
+}
+
 func authFailure(c *fiber.Ctx, err error) error {
 	reqID, _ := c.Locals("requestId").(string)
 	switch {
@@ -87,17 +110,25 @@ func authFailure(c *fiber.Ctx, err error) error {
 	}
 }
 
-func principalFromClaims(claims keycloak.VerifiedClaims) *Principal {
+func principalFromClaims(claims keycloak.VerifiedClaims, resourceClient string) *Principal {
 	return &Principal{
-		UserID:    claims.Sub,
-		Username:  claims.Username,
-		Email:     claims.Email,
-		Name:      firstNonEmpty(claims.Name, claims.Username, claims.Sub),
-		ClientID:  claims.ClientID,
-		SessionID: claims.SessionID,
-		Scope:     claims.Scope,
-		Roles:     claims.Roles,
+		UserID:      claims.Sub,
+		Username:    claims.Username,
+		Email:       claims.Email,
+		Name:        firstNonEmpty(claims.Name, claims.Username, claims.Sub),
+		ClientID:    claims.ClientID,
+		SessionID:   claims.SessionID,
+		Scope:       claims.Scope,
+		Roles:       claims.Roles,
+		Permissions: clientRoles(claims.ResourceRoles, resourceClient),
 	}
+}
+
+func clientRoles(byClient map[string][]string, client string) []string {
+	if client == "" {
+		return nil
+	}
+	return byClient[client]
 }
 
 type devClaims struct {
@@ -108,6 +139,9 @@ type devClaims struct {
 	RealmAccess       struct {
 		Roles []string `json:"roles"`
 	} `json:"realm_access"`
+	ResourceAccess map[string]struct {
+		Roles []string `json:"roles"`
+	} `json:"resource_access"`
 }
 
 func authenticateDev(c *fiber.Ctx, cfg *config.Config) *Principal {
@@ -120,6 +154,9 @@ func authenticateDev(c *fiber.Ctx, cfg *config.Config) *Principal {
 			p.Name = firstNonEmpty(claims.Name, claims.PreferredUsername)
 			p.Email = strings.TrimSpace(claims.Email)
 			p.Roles = claims.RealmAccess.Roles
+			if c := cfg.Keycloak.ResourceClient; c != "" {
+				p.Permissions = claims.ResourceAccess[c].Roles
+			}
 		}
 	}
 
@@ -138,6 +175,9 @@ func authenticateDev(c *fiber.Ctx, cfg *config.Config) *Principal {
 		if len(p.Roles) == 0 {
 			p.Roles = cfg.Auth.DevUserRoles
 		}
+	}
+	if len(p.Permissions) == 0 {
+		p.Permissions = cfg.Auth.DevUserPermissions
 	}
 	if p.Name == "" {
 		p.Name = p.UserID

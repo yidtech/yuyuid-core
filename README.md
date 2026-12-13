@@ -15,10 +15,10 @@ github.com/YIDTech/yuyuid-core
 - `dictionary` — Embedded i18n message catalog (`en`, `id`) with placeholder interpolation and `Register` support for service-specific messages.
 - `httpx` — Pagination helpers, strict JSON `BodyParser`, and `go-playground/validator` wrapper.
 - `logger` — Structured `slog` logger factory (`New`).
-- `middleware` — `RequireAuth`, `RequireRoles`, `User`/`Principal` context helpers, `RequestLogger`, and Redis-backed `AccountRateLimit`.
+- `middleware` — `RequireAuth`, `RequireRoles` (realm roles), `RequirePermission`/`HasPermission` (client roles of `KEYCLOAK_RESOURCE_CLIENT`, exposed as `Principal.Permissions`; dev mode falls back to `DEV_USER_PERMISSIONS`), `User`/`Principal` context helpers, `RequestLogger`, and Redis-backed `AccountRateLimit`.
 - `person` — Keycloak-compatible human name validator (`CleanName`).
 - `platform/accounttoken` — Single-use SHA-256 account flow tokens stored in Redis.
-- `platform/keycloak` — Local RS256 JWKS JWT `Verifier` (L1 memory + L2 Redis cache + singleflight) and Keycloak `AdminClient`.
+- `platform/keycloak` — Local RS256 JWKS JWT `Verifier` (L1 memory + L2 Redis cache + singleflight) and Keycloak `AdminClient` (users, passwords, and client-role mappings: `ClientUUID`, `UserClientRoles`, `Add/RemoveUserClientRoles`; client-role lookups need `realm-management: view-clients`).
 - `platform/mailer` — Transactional SMTP `Mailer` + templates (`MemoryMailer` for tests).
 - `platform/redis` — `go-redis` wrapper with JSON/string/GetDel/rate-limit helpers.
 - `server` — Fiber app factory (`NewApp`), `/health` & `/ready` probes, and `Module` / GORM `Model` registries (`Register`, `RegisterModel`, `Models`).
