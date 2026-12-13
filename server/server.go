@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"log/slog"
+	"strings"
 	"time"
 
 	"github.com/gofiber/fiber/v2"
@@ -24,6 +25,18 @@ type AppOption func(*appOptions)
 type appOptions struct {
 	fiberConfigHooks []func(*fiber.Config)
 	appHooks         []func(app *fiber.App, v1 fiber.Router)
+	extraCORSHeaders []string
+}
+
+// WithCORSAllowHeaders appends extra allowed request headers to the CORS middleware.
+func WithCORSAllowHeaders(headers ...string) AppOption {
+	return func(o *appOptions) {
+		for _, h := range headers {
+			if trimmed := strings.TrimSpace(h); trimmed != "" {
+				o.extraCORSHeaders = append(o.extraCORSHeaders, trimmed)
+			}
+		}
+	}
 }
 
 // WithFiberConfig lets a service tweak Fiber settings (e.g., BodyLimit or timeouts).
@@ -104,11 +117,17 @@ func NewAppWithOptions(cfg *config.Config, log *slog.Logger, db *gorm.DB, rdb *p
 	app.Use(recover.New())
 	app.Use(middleware.RequestLogger(log))
 
+	allowHeaders := []string{
+		"Origin", "Content-Type", "Accept", "Authorization", "Accept-Language",
+		"x-forwarded-for", "x-state", "x-workspace-id", "x-user-id", "Idempotency-Key",
+	}
+	allowHeaders = append(allowHeaders, ao.extraCORSHeaders...)
+
 	app.Use(cors.New(cors.Config{
 		AllowOrigins:     cfg.App.CORSAllowOrigins,
 		AllowCredentials: cfg.App.CORSAllowOrigins != "*",
 		AllowMethods:     "GET,POST,PUT,PATCH,DELETE,OPTIONS",
-		AllowHeaders:     "Origin,Content-Type,Accept,Authorization,Accept-Language,x-forwarded-for,x-state,x-user-id",
+		AllowHeaders:     strings.Join(allowHeaders, ","),
 	}))
 
 	// Liveness & readiness probes
