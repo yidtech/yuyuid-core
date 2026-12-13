@@ -60,6 +60,9 @@ type AdminClient struct {
 	expiry time.Time
 	sf     singleflight.Group
 	now    func() time.Time
+
+	clientIDs sync.Map // clientId -> internal id
+	roleRefs  sync.Map // clientUUID/name -> RoleRef
 }
 
 func NewAdminClient(cfg AdminConfig, hc *http.Client) *AdminClient {
@@ -316,4 +319,136 @@ func isPasswordError(body []byte) bool {
 	_ = json.Unmarshal(body, &e)
 	msg := strings.ToLower(e.Error + " " + e.ErrorMessage)
 	return strings.Contains(msg, "password")
+}
+
+// ErrClientNotFound is returned when a client id does not exist in the realm.
+var ErrClientNotFound = errors.New("keycloak admin: client not found")
+
+// ErrRoleNotFound is returned when a client role does not exist.
+var ErrRoleNotFound = errors.New("keycloak admin: role not found")
+
+// RoleRef is the minimal role representation the role-mapping endpoints accept.
+type RoleRef struct {
+	ID   string `json:"id"`
+	Name string `json:"name"`
+}
+
+// ClientUUID resolves a clientId (e.g. "invitation-api") to its internal id. Results are cached
+// for the lifetime of the client. Requires realm-management view-clients.
+func (a *AdminClient) ClientUUID(ctx context.Context, clientID string) (string, error) {
+	if v, ok := a.clientIDs.Load(clientID); ok {
+		return v.(string), nil
+	}
+	q := url.Values{"clientId": {clientID}}
+	status, _, data, err := a.do(ctx, http.MethodGet, "/clients?"+q.Encode(), nil)
+	if err != nil {
+		return "", err
+	}
+	if status != http.StatusOK {
+		return "", unexpected("client", status)
+	}
+	var clients []struct {
+		ID       string `json:"id"`
+		ClientID string `json:"clientId"`
+	}
+	if err := json.Unmarshal(data, &clients); err != nil {
+		return "", fmt.Errorf("%w: client decode", ErrAdminUnavailable)
+	}
+	for _, c := range clients {
+		if c.ClientID == clientID {
+			a.clientIDs.Store(clientID, c.ID)
+			return c.ID, nil
+		}
+	}
+	return "", ErrClientNotFound
+}
+
+// UserClientRoles lists the client roles mapped directly to the user (not composite or
+// group expansion) for the client with internal id clientUUID.
+func (a *AdminClient) UserClientRoles(ctx context.Context, userID, clientUUID string) ([]string, error) {
+	status, _, data, err := a.do(ctx, http.MethodGet, a.userClientRolesPath(userID, clientUUID), nil)
+	if err != nil {
+		return nil, err
+	}
+	switch status {
+	case http.StatusOK:
+	case http.StatusNotFound:
+		return nil, ErrUserNotFound
+	default:
+		return nil, unexpected("user roles", status)
+	}
+	var roles []RoleRef
+	if err := json.Unmarshal(data, &roles); err != nil {
+		return nil, fmt.Errorf("%w: user roles decode", ErrAdminUnavailable)
+	}
+	names := make([]string, 0, len(roles))
+	for _, r := range roles {
+		names = append(names, r.Name)
+	}
+	return names, nil
+}
+
+// AddUserClientRoles maps the named client roles to the user. Adding a role the user already
+// has is a no-op in Keycloak.
+func (a *AdminClient) AddUserClientRoles(ctx context.Context, userID, clientUUID string, names ...string) error {
+	return a.changeUserClientRoles(ctx, http.MethodPost, userID, clientUUID, names, "add roles")
+}
+
+// RemoveUserClientRoles removes the named client role mappings from the user.
+func (a *AdminClient) RemoveUserClientRoles(ctx context.Context, userID, clientUUID string, names ...string) error {
+	return a.changeUserClientRoles(ctx, http.MethodDelete, userID, clientUUID, names, "remove roles")
+}
+
+func (a *AdminClient) changeUserClientRoles(ctx context.Context, method, userID, clientUUID string, names []string, op string) error {
+	if len(names) == 0 {
+		return nil
+	}
+	refs := make([]RoleRef, 0, len(names))
+	for _, n := range names {
+		ref, err := a.clientRole(ctx, clientUUID, n)
+		if err != nil {
+			return err
+		}
+		refs = append(refs, ref)
+	}
+	status, _, _, err := a.do(ctx, method, a.userClientRolesPath(userID, clientUUID), refs)
+	if err != nil {
+		return err
+	}
+	switch status {
+	case http.StatusNoContent, http.StatusOK:
+		return nil
+	case http.StatusNotFound:
+		return ErrUserNotFound
+	default:
+		return unexpected(op, status)
+	}
+}
+
+func (a *AdminClient) clientRole(ctx context.Context, clientUUID, name string) (RoleRef, error) {
+	key := clientUUID + "/" + name
+	if v, ok := a.roleRefs.Load(key); ok {
+		return v.(RoleRef), nil
+	}
+	status, _, data, err := a.do(ctx, http.MethodGet, "/clients/"+url.PathEscape(clientUUID)+"/roles/"+url.PathEscape(name), nil)
+	if err != nil {
+		return RoleRef{}, err
+	}
+	switch status {
+	case http.StatusOK:
+	case http.StatusNotFound:
+		return RoleRef{}, fmt.Errorf("%w: %s", ErrRoleNotFound, name)
+	default:
+		return RoleRef{}, unexpected("role", status)
+	}
+	var ref RoleRef
+	if err := json.Unmarshal(data, &ref); err != nil || ref.ID == "" {
+		return RoleRef{}, fmt.Errorf("%w: role decode", ErrAdminUnavailable)
+	}
+	a.roleRefs.Store(key, ref)
+	return ref, nil
+}
+
+func (a *AdminClient) userClientRolesPath(userID, clientUUID string) string {
+	return "/users/" + url.PathEscape(userID) + "/role-mappings/clients/" + url.PathEscape(clientUUID)
 }

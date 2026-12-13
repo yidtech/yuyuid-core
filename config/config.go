@@ -56,6 +56,9 @@ type AuthConfig struct {
 	DevUserName  string
 	DevUserEmail string
 	DevUserRoles []string
+	// DevUserPermissions are the client-role permissions given to the dev principal when the
+	// request carries none (env DEV_USER_PERMISSIONS, comma separated). Dev mode only.
+	DevUserPermissions []string
 }
 
 type KeycloakConfig struct {
@@ -70,6 +73,9 @@ type KeycloakConfig struct {
 	AdminClientID       string
 	AdminClientSecret   string
 	AppPublicURL        string
+	// ResourceClient is the Keycloak client whose client roles are the caller's permissions
+	// (resource_access[ResourceClient].roles, env KEYCLOAK_RESOURCE_CLIENT). Empty = none.
+	ResourceClient string
 }
 
 type SMTPConfig struct {
@@ -163,11 +169,12 @@ func LoadWithOptions(opts ...Option) (*Config, error) {
 			DB:       utils.GetEnvInt("REDIS_DB", 0),
 		},
 		Auth: AuthConfig{
-			Mode:         strings.ToLower(strings.TrimSpace(utils.GetEnv("AUTH_MODE", AuthModeDev))),
-			DevUserID:    utils.GetEnv("DEV_USER_ID", "usr_001"),
-			DevUserName:  utils.GetEnv("DEV_USER_NAME", "Developer"),
-			DevUserEmail: utils.GetEnv("DEV_USER_EMAIL", "dev@example.test"),
-			DevUserRoles: splitCSV(utils.GetEnvRaw("DEV_USER_ROLES", "admin")),
+			Mode:               strings.ToLower(strings.TrimSpace(utils.GetEnv("AUTH_MODE", AuthModeDev))),
+			DevUserID:          utils.GetEnv("DEV_USER_ID", "usr_001"),
+			DevUserName:        utils.GetEnv("DEV_USER_NAME", "Developer"),
+			DevUserEmail:       utils.GetEnv("DEV_USER_EMAIL", "dev@example.test"),
+			DevUserRoles:       splitCSV(utils.GetEnvRaw("DEV_USER_ROLES", "admin")),
+			DevUserPermissions: splitCSV(utils.GetEnvRaw("DEV_USER_PERMISSIONS", "")),
 		},
 		Keycloak: KeycloakConfig{
 			IssuerURL:           strings.TrimRight(strings.TrimSpace(utils.GetEnvRaw("KEYCLOAK_ISSUER_URL", "")), "/"),
@@ -181,6 +188,7 @@ func LoadWithOptions(opts ...Option) (*Config, error) {
 			AdminClientID:       strings.TrimSpace(utils.GetEnvRaw("KEYCLOAK_ADMIN_CLIENT_ID", "")),
 			AdminClientSecret:   utils.GetEnvRaw("KEYCLOAK_ADMIN_CLIENT_SECRET", ""),
 			AppPublicURL:        strings.TrimRight(strings.TrimSpace(utils.GetEnvRaw("APP_PUBLIC_URL", "")), "/"),
+			ResourceClient:      strings.TrimSpace(utils.GetEnvRaw("KEYCLOAK_RESOURCE_CLIENT", "")),
 		},
 		SMTP: SMTPConfig{
 			Host:       strings.TrimSpace(utils.GetEnvRaw("SMTP_HOST", "")),
