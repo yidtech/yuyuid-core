@@ -41,13 +41,16 @@ const (
 
 // VerifierConfig configures a Verifier.
 type VerifierConfig struct {
-	IssuerURL       string        // public issuer, compared to iss exactly
-	JWKSURL         string        // internal JWKS endpoint used for fetching keys
-	ClientID        string        // expected azp
-	Audience        string        // optional: when set, aud must contain it
-	CacheTTL        time.Duration // JWKS cache TTL (L1 + Redis); default 1h
-	HTTPTimeout     time.Duration // JWKS fetch timeout; default 5s
-	RefreshCooldown time.Duration // min interval between unknown-kid refreshes; default 10s
+	IssuerURL string // public issuer, compared to iss exactly
+	JWKSURL   string // internal JWKS endpoint used for fetching keys
+	ClientID  string // expected azp
+	// AllowedClientIDs are extra accepted azp values (e.g. a back-office client calling the same API).
+	// ClientID is always accepted; empty keeps the single-client behaviour.
+	AllowedClientIDs []string
+	Audience         string        // optional: when set, aud must contain it
+	CacheTTL         time.Duration // JWKS cache TTL (L1 + Redis); default 1h
+	HTTPTimeout      time.Duration // JWKS fetch timeout; default 5s
+	RefreshCooldown  time.Duration // min interval between unknown-kid refreshes; default 10s
 }
 
 // VerifiedClaims is the identity extracted from a verified access token.
@@ -92,6 +95,13 @@ func NewVerifier(cfg VerifierConfig, cache Cache, client *http.Client) (*Verifie
 	cfg.JWKSURL = strings.TrimSpace(cfg.JWKSURL)
 	cfg.ClientID = strings.TrimSpace(cfg.ClientID)
 	cfg.Audience = strings.TrimSpace(cfg.Audience)
+	allowed := make([]string, 0, len(cfg.AllowedClientIDs))
+	for _, id := range cfg.AllowedClientIDs {
+		if id = strings.TrimSpace(id); id != "" && id != cfg.ClientID && !contains(allowed, id) {
+			allowed = append(allowed, id)
+		}
+	}
+	cfg.AllowedClientIDs = allowed
 	if cfg.IssuerURL == "" || cfg.JWKSURL == "" || cfg.ClientID == "" {
 		return nil, errors.New("keycloak: issuer url, jwks url and client id are required")
 	}
@@ -186,7 +196,7 @@ func (v *Verifier) Verify(ctx context.Context, rawToken string) (VerifiedClaims,
 	if !strings.EqualFold(claims.Typ, "Bearer") {
 		return VerifiedClaims{}, fmt.Errorf("%w: wrong_typ", ErrTokenInvalid)
 	}
-	if claims.Azp != v.cfg.ClientID {
+	if claims.Azp != v.cfg.ClientID && !contains(v.cfg.AllowedClientIDs, claims.Azp) {
 		return VerifiedClaims{}, fmt.Errorf("%w: wrong_azp", ErrTokenInvalid)
 	}
 	if v.cfg.Audience != "" && !contains(claims.Audience, v.cfg.Audience) {

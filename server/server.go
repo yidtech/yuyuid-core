@@ -78,11 +78,12 @@ func NewAppWithOptions(cfg *config.Config, log *slog.Logger, db *gorm.DB, rdb *p
 			cache = keycloak.RedisCache{Client: rdb}
 		}
 		v, err := keycloak.NewVerifier(keycloak.VerifierConfig{
-			IssuerURL: cfg.Keycloak.IssuerURL,
-			JWKSURL:   cfg.Keycloak.JWKSURL,
-			ClientID:  cfg.Keycloak.ClientID,
-			Audience:  cfg.Keycloak.Audience,
-			CacheTTL:  cfg.Keycloak.JWKSCacheTTL,
+			IssuerURL:        cfg.Keycloak.IssuerURL,
+			JWKSURL:          cfg.Keycloak.JWKSURL,
+			ClientID:         cfg.Keycloak.ClientID,
+			AllowedClientIDs: cfg.Keycloak.AllowedClientIDs,
+			Audience:         cfg.Keycloak.Audience,
+			CacheTTL:         cfg.Keycloak.JWKSCacheTTL,
 		}, cache, nil)
 		if err != nil {
 			return nil, err

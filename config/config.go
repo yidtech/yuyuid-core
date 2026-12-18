@@ -62,9 +62,11 @@ type AuthConfig struct {
 }
 
 type KeycloakConfig struct {
-	IssuerURL           string
-	JWKSURL             string
-	ClientID            string
+	IssuerURL string
+	JWKSURL   string
+	ClientID  string
+	// AllowedClientIDs: extra accepted azp values (KEYCLOAK_ALLOWED_CLIENTS, csv).
+	AllowedClientIDs    []string
 	Audience            string
 	JWKSCacheTTL        time.Duration
 	AccountFlowsEnabled bool
@@ -180,6 +182,7 @@ func LoadWithOptions(opts ...Option) (*Config, error) {
 			IssuerURL:           strings.TrimRight(strings.TrimSpace(utils.GetEnvRaw("KEYCLOAK_ISSUER_URL", "")), "/"),
 			JWKSURL:             strings.TrimSpace(utils.GetEnvRaw("KEYCLOAK_JWKS_URL", "")),
 			ClientID:            strings.TrimSpace(utils.GetEnvRaw("KEYCLOAK_CLIENT_ID", "")),
+			AllowedClientIDs:    splitCSV(utils.GetEnvRaw("KEYCLOAK_ALLOWED_CLIENTS", "")),
 			Audience:            strings.TrimSpace(utils.GetEnvRaw("KEYCLOAK_AUDIENCE", "")),
 			JWKSCacheTTL:        time.Duration(utils.GetEnvInt("KEYCLOAK_JWKS_CACHE_TTL_SECONDS", 3600)) * time.Second,
 			AccountFlowsEnabled: utils.GetEnvBool("ACCOUNT_FLOWS_ENABLED", false),
