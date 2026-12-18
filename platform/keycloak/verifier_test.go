@@ -198,6 +198,36 @@ func TestVerifyAudienceArrayAndOptionalCheck(t *testing.T) {
 	}
 }
 
+func TestVerifyAllowedClientIDs(t *testing.T) {
+	k := newTestKey(t, "k1")
+	srv := newJWKSServer(t, k.jwk("sig", "RS256"))
+	clk := &clock{t: time.Now()}
+	v := newVerifier(t, srv, nil, clk, func(c *VerifierConfig) {
+		c.AllowedClientIDs = []string{" backoffice-web ", "", testClient, "backoffice-web"}
+	})
+	if got := v.cfg.AllowedClientIDs; len(got) != 1 || got[0] != "backoffice-web" {
+		t.Fatalf("AllowedClientIDs not normalised: %q", got)
+	}
+
+	for name, azp := range map[string]string{"primary client": testClient, "allowed client": "backoffice-web"} {
+		c := baseClaims(clk.Now())
+		c["azp"] = azp
+		got, err := v.Verify(context.Background(), sign(t, k, c))
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		if got.ClientID != azp {
+			t.Fatalf("%s: ClientID = %q, want %q", name, got.ClientID, azp)
+		}
+	}
+
+	c := baseClaims(clk.Now())
+	c["azp"] = "other-client"
+	if _, err := v.Verify(context.Background(), sign(t, k, c)); !errors.Is(err, ErrTokenInvalid) {
+		t.Fatalf("unknown azp: got %v", err)
+	}
+}
+
 func TestVerifyRejections(t *testing.T) {
 	k := newTestKey(t, "k1")
 	other := newTestKey(t, "k1")
