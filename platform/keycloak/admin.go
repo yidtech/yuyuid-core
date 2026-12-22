@@ -22,9 +22,42 @@ import (
 var (
 	ErrUserExists       = errors.New("keycloak admin: user exists")
 	ErrUserNotFound     = errors.New("keycloak admin: user not found")
+	ErrGroupNotFound    = errors.New("keycloak admin: group not found")
+	ErrRoleExists       = errors.New("keycloak admin: role exists")
 	ErrPasswordRejected = errors.New("keycloak admin: password rejected by policy")
 	ErrAdminUnavailable = errors.New("keycloak admin: unavailable")
 )
+
+type GroupRef struct {
+	ID   string `json:"id"`
+	Name string `json:"name"`
+	Path string `json:"path,omitempty"`
+}
+
+// ExecuteActionOptions configures optional query parameters for ExecuteActionsEmail.
+type ExecuteActionOptions struct {
+	ClientID    string
+	RedirectURI string
+	Lifespan    int // seconds; 0 uses Keycloak realm default
+}
+
+type ClientRole struct {
+	ID          string `json:"id,omitempty"`
+	Name        string `json:"name"`
+	Description string `json:"description,omitempty"`
+	Composite   bool   `json:"composite,omitempty"`
+	ClientRole  bool   `json:"clientRole,omitempty"`
+	ContainerID string `json:"containerId,omitempty"`
+}
+
+type CreateRoleInput struct {
+	Name        string
+	Description string
+}
+
+type UpdateRoleInput struct {
+	Description string
+}
 
 type AdminConfig struct {
 	BaseURL      string // e.g. http://127.0.0.1:8080 (no realm path)
@@ -263,6 +296,156 @@ func (a *AdminClient) UpdateName(ctx context.Context, id, firstName, lastName st
 	return a.updateUser(ctx, id, map[string]any{"firstName": firstName, "lastName": lastName}, "name")
 }
 
+// SetUserEnabled enables or disables the user account in Keycloak (e.g. admin suspend/activate).
+func (a *AdminClient) SetUserEnabled(ctx context.Context, id string, enabled bool) error {
+	return a.updateUser(ctx, id, map[string]any{"enabled": enabled}, "enabled")
+}
+
+// ExecuteActionsEmail asks Keycloak to send an action e-mail (e.g. ["UPDATE_PASSWORD"]) to the user.
+func (a *AdminClient) ExecuteActionsEmail(ctx context.Context, id string, actions []string, opts ...ExecuteActionOptions) error {
+	if len(actions) == 0 {
+		return nil
+	}
+	path := "/users/" + url.PathEscape(id) + "/execute-actions-email"
+	if len(opts) > 0 {
+		o := opts[0]
+		q := url.Values{}
+		if o.ClientID != "" {
+			q.Set("client_id", o.ClientID)
+		}
+		if o.RedirectURI != "" {
+			q.Set("redirect_uri", o.RedirectURI)
+		}
+		if o.Lifespan > 0 {
+			q.Set("lifespan", fmt.Sprintf("%d", o.Lifespan))
+		}
+		if encoded := q.Encode(); encoded != "" {
+			path += "?" + encoded
+		}
+	}
+	status, _, _, err := a.do(ctx, http.MethodPut, path, actions)
+	if err != nil {
+		return err
+	}
+	switch status {
+	case http.StatusNoContent, http.StatusOK:
+		return nil
+	case http.StatusNotFound:
+		return ErrUserNotFound
+	default:
+		return unexpected("execute actions", status)
+	}
+}
+
+// ListGroups lists realm groups, optionally filtered by search substring.
+func (a *AdminClient) ListGroups(ctx context.Context, search string) ([]GroupRef, error) {
+	q := url.Values{"briefRepresentation": {"true"}}
+	if s := strings.TrimSpace(search); s != "" {
+		q.Set("search", s)
+	}
+	status, _, data, err := a.do(ctx, http.MethodGet, "/groups?"+q.Encode(), nil)
+	if err != nil {
+		return nil, err
+	}
+	if status != http.StatusOK {
+		return nil, unexpected("groups", status)
+	}
+	var groups []GroupRef
+	if err := json.Unmarshal(data, &groups); err != nil {
+		return nil, fmt.Errorf("%w: groups decode", ErrAdminUnavailable)
+	}
+	return groups, nil
+}
+
+// FindGroupByName looks up a top-level realm group with the exact name.
+func (a *AdminClient) FindGroupByName(ctx context.Context, name string) (GroupRef, error) {
+	q := url.Values{"search": {name}, "exact": {"true"}, "briefRepresentation": {"true"}}
+	status, _, data, err := a.do(ctx, http.MethodGet, "/groups?"+q.Encode(), nil)
+	if err != nil {
+		return GroupRef{}, err
+	}
+	if status != http.StatusOK {
+		return GroupRef{}, unexpected("find group", status)
+	}
+	var groups []GroupRef
+	if err := json.Unmarshal(data, &groups); err != nil {
+		return GroupRef{}, fmt.Errorf("%w: find group decode", ErrAdminUnavailable)
+	}
+	for _, g := range groups {
+		if g.Name == name {
+			return g, nil
+		}
+	}
+	return GroupRef{}, ErrGroupNotFound
+}
+
+// UserGroups lists the groups the user currently belongs to.
+func (a *AdminClient) UserGroups(ctx context.Context, userID string) ([]GroupRef, error) {
+	status, _, data, err := a.do(ctx, http.MethodGet, "/users/"+url.PathEscape(userID)+"/groups?briefRepresentation=true", nil)
+	if err != nil {
+		return nil, err
+	}
+	switch status {
+	case http.StatusOK:
+	case http.StatusNotFound:
+		return nil, ErrUserNotFound
+	default:
+		return nil, unexpected("user groups", status)
+	}
+	var groups []GroupRef
+	if err := json.Unmarshal(data, &groups); err != nil {
+		return nil, fmt.Errorf("%w: user groups decode", ErrAdminUnavailable)
+	}
+	return groups, nil
+}
+
+// AddUserToGroup adds the user to the given Keycloak group.
+func (a *AdminClient) AddUserToGroup(ctx context.Context, userID, groupID string) error {
+	return a.changeUserGroup(ctx, http.MethodPut, userID, groupID, "add user group")
+}
+
+// RemoveUserFromGroup removes the user from the given Keycloak group.
+func (a *AdminClient) RemoveUserFromGroup(ctx context.Context, userID, groupID string) error {
+	return a.changeUserGroup(ctx, http.MethodDelete, userID, groupID, "remove user group")
+}
+
+func (a *AdminClient) changeUserGroup(ctx context.Context, method, userID, groupID, op string) error {
+	path := "/users/" + url.PathEscape(userID) + "/groups/" + url.PathEscape(groupID)
+	status, _, _, err := a.do(ctx, method, path, nil)
+	if err != nil {
+		return err
+	}
+	switch status {
+	case http.StatusNoContent, http.StatusOK:
+		return nil
+	case http.StatusNotFound:
+		return ErrUserNotFound
+	default:
+		return unexpected(op, status)
+	}
+}
+
+// GroupClientRoles lists the client roles mapped to a group for the given client UUID.
+func (a *AdminClient) GroupClientRoles(ctx context.Context, groupID, clientUUID string) ([]RoleRef, error) {
+	path := "/groups/" + url.PathEscape(groupID) + "/role-mappings/clients/" + url.PathEscape(clientUUID)
+	status, _, data, err := a.do(ctx, http.MethodGet, path, nil)
+	if err != nil {
+		return nil, err
+	}
+	switch status {
+	case http.StatusOK:
+	case http.StatusNotFound:
+		return nil, ErrGroupNotFound
+	default:
+		return nil, unexpected("group roles", status)
+	}
+	var roles []RoleRef
+	if err := json.Unmarshal(data, &roles); err != nil {
+		return nil, fmt.Errorf("%w: group roles decode", ErrAdminUnavailable)
+	}
+	return roles, nil
+}
+
 func (a *AdminClient) updateUser(ctx context.Context, id string, patch map[string]any, op string) error {
 	status, _, _, err := a.do(ctx, http.MethodPut, "/users/"+url.PathEscape(id), patch)
 	if err != nil {
@@ -461,4 +644,243 @@ func (a *AdminClient) clientRole(ctx context.Context, clientUUID, name string) (
 
 func (a *AdminClient) userClientRolesPath(userID, clientUUID string) string {
 	return "/users/" + url.PathEscape(userID) + "/role-mappings/clients/" + url.PathEscape(clientUUID)
+}
+
+func (a *AdminClient) clientRolePath(clientUUID, name string) string {
+	return "/clients/" + url.PathEscape(clientUUID) + "/roles/" + url.PathEscape(name)
+}
+
+// InvalidateRoleCache drops cached RoleRef entries for a client role (or all roles of clientUUID when name is empty).
+func (a *AdminClient) InvalidateRoleCache(clientUUID, name string) {
+	if name != "" {
+		a.roleRefs.Delete(clientUUID + "/" + name)
+		return
+	}
+	prefix := clientUUID + "/"
+	a.roleRefs.Range(func(k, _ any) bool {
+		if ks, ok := k.(string); ok && strings.HasPrefix(ks, prefix) {
+			a.roleRefs.Delete(k)
+		}
+		return true
+	})
+}
+
+// ListClientRoles lists every role belonging to clientUUID.
+func (a *AdminClient) ListClientRoles(ctx context.Context, clientUUID string) ([]ClientRole, error) {
+	path := "/clients/" + url.PathEscape(clientUUID) + "/roles?briefRepresentation=false"
+	status, _, data, err := a.do(ctx, http.MethodGet, path, nil)
+	if err != nil {
+		return nil, err
+	}
+	switch status {
+	case http.StatusOK:
+	case http.StatusNotFound:
+		return nil, ErrClientNotFound
+	default:
+		return nil, unexpected("list roles", status)
+	}
+	var roles []ClientRole
+	if err := json.Unmarshal(data, &roles); err != nil {
+		return nil, fmt.Errorf("%w: list roles decode", ErrAdminUnavailable)
+	}
+	return roles, nil
+}
+
+// GetClientRole fetches one client role by name and refreshes its cached RoleRef.
+func (a *AdminClient) GetClientRole(ctx context.Context, clientUUID, name string) (*ClientRole, error) {
+	status, _, data, err := a.do(ctx, http.MethodGet, a.clientRolePath(clientUUID, name), nil)
+	if err != nil {
+		return nil, err
+	}
+	switch status {
+	case http.StatusOK:
+	case http.StatusNotFound:
+		a.InvalidateRoleCache(clientUUID, name)
+		return nil, fmt.Errorf("%w: %s", ErrRoleNotFound, name)
+	default:
+		return nil, unexpected("get role", status)
+	}
+	var role ClientRole
+	if err := json.Unmarshal(data, &role); err != nil || role.ID == "" {
+		return nil, fmt.Errorf("%w: get role decode", ErrAdminUnavailable)
+	}
+	a.roleRefs.Store(clientUUID+"/"+name, RoleRef{ID: role.ID, Name: role.Name})
+	return &role, nil
+}
+
+// CreateClientRole creates a new role on clientUUID and returns its full representation.
+// Requires realm-management manage-clients.
+func (a *AdminClient) CreateClientRole(ctx context.Context, clientUUID string, in CreateRoleInput) (*ClientRole, error) {
+	payload := map[string]any{
+		"name":        in.Name,
+		"description": in.Description,
+		"clientRole":  true,
+	}
+	path := "/clients/" + url.PathEscape(clientUUID) + "/roles"
+	status, _, _, err := a.do(ctx, http.MethodPost, path, payload)
+	if err != nil {
+		return nil, err
+	}
+	switch status {
+	case http.StatusCreated, http.StatusNoContent, http.StatusOK:
+		return a.GetClientRole(ctx, clientUUID, in.Name)
+	case http.StatusConflict:
+		return nil, ErrRoleExists
+	case http.StatusNotFound:
+		return nil, ErrClientNotFound
+	default:
+		return nil, unexpected("create role", status)
+	}
+}
+
+// UpdateClientRole updates the description of an existing client role (Keycloak role names are immutable here).
+func (a *AdminClient) UpdateClientRole(ctx context.Context, clientUUID, name string, in UpdateRoleInput) error {
+	payload := map[string]any{
+		"name":        name,
+		"description": in.Description,
+	}
+	status, _, _, err := a.do(ctx, http.MethodPut, a.clientRolePath(clientUUID, name), payload)
+	if err != nil {
+		return err
+	}
+	switch status {
+	case http.StatusNoContent, http.StatusOK:
+		return nil
+	case http.StatusNotFound:
+		a.InvalidateRoleCache(clientUUID, name)
+		return fmt.Errorf("%w: %s", ErrRoleNotFound, name)
+	default:
+		return unexpected("update role", status)
+	}
+}
+
+// DeleteClientRole deletes a client role and invalidates its cached RoleRef.
+func (a *AdminClient) DeleteClientRole(ctx context.Context, clientUUID, name string) error {
+	status, _, _, err := a.do(ctx, http.MethodDelete, a.clientRolePath(clientUUID, name), nil)
+	if err != nil {
+		return err
+	}
+	a.InvalidateRoleCache(clientUUID, name)
+	switch status {
+	case http.StatusNoContent, http.StatusOK:
+		return nil
+	case http.StatusNotFound:
+		return fmt.Errorf("%w: %s", ErrRoleNotFound, name)
+	default:
+		return unexpected("delete role", status)
+	}
+}
+
+// GetRoleComposites lists the child roles of clientUUID that belong to the composite role `name`.
+func (a *AdminClient) GetRoleComposites(ctx context.Context, clientUUID, name string) ([]RoleRef, error) {
+	path := a.clientRolePath(clientUUID, name) + "/composites/clients/" + url.PathEscape(clientUUID)
+	status, _, data, err := a.do(ctx, http.MethodGet, path, nil)
+	if err != nil {
+		return nil, err
+	}
+	switch status {
+	case http.StatusOK:
+	case http.StatusNotFound:
+		return nil, fmt.Errorf("%w: %s", ErrRoleNotFound, name)
+	default:
+		return nil, unexpected("role composites", status)
+	}
+	var roles []RoleRef
+	if err := json.Unmarshal(data, &roles); err != nil {
+		return nil, fmt.Errorf("%w: role composites decode", ErrAdminUnavailable)
+	}
+	return roles, nil
+}
+
+// AddRoleComposites adds child client roles (on the same clientUUID) to composite role `name`.
+func (a *AdminClient) AddRoleComposites(ctx context.Context, clientUUID, name string, roleNames ...string) error {
+	return a.changeRoleComposites(ctx, http.MethodPost, clientUUID, name, roleNames, "add composites")
+}
+
+// RemoveRoleComposites removes child client roles from composite role `name`.
+func (a *AdminClient) RemoveRoleComposites(ctx context.Context, clientUUID, name string, roleNames ...string) error {
+	return a.changeRoleComposites(ctx, http.MethodDelete, clientUUID, name, roleNames, "remove composites")
+}
+
+func (a *AdminClient) changeRoleComposites(ctx context.Context, method, clientUUID, name string, roleNames []string, op string) error {
+	if len(roleNames) == 0 {
+		return nil
+	}
+	refs := make([]RoleRef, 0, len(roleNames))
+	for _, rn := range roleNames {
+		ref, err := a.clientRole(ctx, clientUUID, rn)
+		if err != nil {
+			return err
+		}
+		refs = append(refs, ref)
+	}
+	path := a.clientRolePath(clientUUID, name) + "/composites"
+	status, _, _, err := a.do(ctx, method, path, refs)
+	if err != nil {
+		return err
+	}
+	switch status {
+	case http.StatusNoContent, http.StatusOK:
+		return nil
+	case http.StatusNotFound:
+		return fmt.Errorf("%w: %s", ErrRoleNotFound, name)
+	default:
+		return unexpected(op, status)
+	}
+}
+
+// ListClientRoleUsers lists users directly assigned to the given client role.
+func (a *AdminClient) ListClientRoleUsers(ctx context.Context, clientUUID, name string, first, max int) ([]AdminUser, error) {
+	path := appendPagination(a.clientRolePath(clientUUID, name)+"/users", first, max)
+	status, _, data, err := a.do(ctx, http.MethodGet, path, nil)
+	if err != nil {
+		return nil, err
+	}
+	switch status {
+	case http.StatusOK:
+	case http.StatusNotFound:
+		return nil, fmt.Errorf("%w: %s", ErrRoleNotFound, name)
+	default:
+		return nil, unexpected("role users", status)
+	}
+	var users []AdminUser
+	if err := json.Unmarshal(data, &users); err != nil {
+		return nil, fmt.Errorf("%w: role users decode", ErrAdminUnavailable)
+	}
+	return users, nil
+}
+
+// ListClientRoleGroups lists groups assigned to the given client role.
+func (a *AdminClient) ListClientRoleGroups(ctx context.Context, clientUUID, name string, first, max int) ([]GroupRef, error) {
+	path := appendPagination(a.clientRolePath(clientUUID, name)+"/groups", first, max)
+	status, _, data, err := a.do(ctx, http.MethodGet, path, nil)
+	if err != nil {
+		return nil, err
+	}
+	switch status {
+	case http.StatusOK:
+	case http.StatusNotFound:
+		return nil, fmt.Errorf("%w: %s", ErrRoleNotFound, name)
+	default:
+		return nil, unexpected("role groups", status)
+	}
+	var groups []GroupRef
+	if err := json.Unmarshal(data, &groups); err != nil {
+		return nil, fmt.Errorf("%w: role groups decode", ErrAdminUnavailable)
+	}
+	return groups, nil
+}
+
+func appendPagination(path string, first, max int) string {
+	q := url.Values{}
+	if first >= 0 {
+		q.Set("first", fmt.Sprintf("%d", first))
+	}
+	if max > 0 {
+		q.Set("max", fmt.Sprintf("%d", max))
+	}
+	if encoded := q.Encode(); encoded != "" {
+		return path + "?" + encoded
+	}
+	return path
 }

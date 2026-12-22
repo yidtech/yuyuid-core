@@ -209,3 +209,131 @@ func TestAdminErrorsDoNotLeakSecrets(t *testing.T) {
 		t.Fatalf("error must be a category only: %v", err)
 	}
 }
+
+func TestSetUserEnabledAndExecuteActionsEmail(t *testing.T) {
+	var calls []string
+	f := &fakeKeycloak{handler: func(w http.ResponseWriter, r *http.Request) {
+		raw, _ := io.ReadAll(r.Body)
+		calls = append(calls, r.Method+" "+r.URL.RequestURI()+" "+string(raw))
+		if strings.Contains(r.URL.Path, "/missing") {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		if strings.Contains(r.URL.Path, "/boom") {
+			w.WriteHeader(http.StatusBadGateway)
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
+	}}
+	a := newTestAdmin(f.server(t))
+	ctx := context.Background()
+
+	if err := a.SetUserEnabled(ctx, "u1", false); err != nil {
+		t.Fatalf("SetUserEnabled false: %v", err)
+	}
+	if err := a.SetUserEnabled(ctx, "u1", true); err != nil {
+		t.Fatalf("SetUserEnabled true: %v", err)
+	}
+	if err := a.SetUserEnabled(ctx, "missing", false); !errors.Is(err, ErrUserNotFound) {
+		t.Fatalf("want ErrUserNotFound, got %v", err)
+	}
+	if err := a.ExecuteActionsEmail(ctx, "u1", []string{"UPDATE_PASSWORD"}, ExecuteActionOptions{
+		ClientID:    "invitation-web",
+		RedirectURI: "https://app.example.test",
+		Lifespan:    3600,
+	}); err != nil {
+		t.Fatalf("ExecuteActionsEmail: %v", err)
+	}
+	if err := a.ExecuteActionsEmail(ctx, "u1", nil); err != nil {
+		t.Fatalf("empty actions should be no-op: %v", err)
+	}
+	if err := a.ExecuteActionsEmail(ctx, "missing", []string{"UPDATE_PASSWORD"}); !errors.Is(err, ErrUserNotFound) {
+		t.Fatalf("want ErrUserNotFound, got %v", err)
+	}
+	if err := a.ExecuteActionsEmail(ctx, "boom", []string{"UPDATE_PASSWORD"}); !errors.Is(err, ErrAdminUnavailable) {
+		t.Fatalf("want ErrAdminUnavailable, got %v", err)
+	}
+	if !strings.Contains(calls[0], `PUT /admin/realms/yuyuid/users/u1 {"enabled":false}`) {
+		t.Fatalf("disable call = %s", calls[0])
+	}
+	if !strings.Contains(calls[3], "PUT /admin/realms/yuyuid/users/u1/execute-actions-email?") ||
+		!strings.Contains(calls[3], "client_id=invitation-web") ||
+		!strings.Contains(calls[3], "lifespan=3600") ||
+		!strings.Contains(calls[3], `["UPDATE_PASSWORD"]`) {
+		t.Fatalf("execute-actions call = %s", calls[3])
+	}
+}
+
+func TestGroupOperations(t *testing.T) {
+	var joined []string
+	f := &fakeKeycloak{handler: func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/admin/realms/yuyuid/groups":
+			q := r.URL.Query()
+			if q.Get("search") == "missing" {
+				_ = json.NewEncoder(w).Encode([]GroupRef{})
+				return
+			}
+			_ = json.NewEncoder(w).Encode([]GroupRef{
+				{ID: "g-ops", Name: "business-operators", Path: "/business-operators"},
+				{ID: "g-adm", Name: "admins", Path: "/admins"},
+			})
+		case r.Method == http.MethodGet && r.URL.Path == "/admin/realms/yuyuid/users/u1/groups":
+			_ = json.NewEncoder(w).Encode([]GroupRef{{ID: "g-ops", Name: "business-operators"}})
+		case r.Method == http.MethodGet && r.URL.Path == "/admin/realms/yuyuid/users/ghost/groups":
+			w.WriteHeader(http.StatusNotFound)
+		case r.Method == http.MethodPut && r.URL.Path == "/admin/realms/yuyuid/users/u1/groups/g-ops":
+			joined = append(joined, "add:g-ops")
+			w.WriteHeader(http.StatusNoContent)
+		case r.Method == http.MethodDelete && r.URL.Path == "/admin/realms/yuyuid/users/u1/groups/g-ops":
+			joined = append(joined, "del:g-ops")
+			w.WriteHeader(http.StatusNoContent)
+		case r.Method == http.MethodGet && r.URL.Path == "/admin/realms/yuyuid/groups/g-ops/role-mappings/clients/c-uuid":
+			_ = json.NewEncoder(w).Encode([]RoleRef{{ID: "r-op", Name: "user:business:operator"}})
+		case r.Method == http.MethodGet && r.URL.Path == "/admin/realms/yuyuid/groups/missing/role-mappings/clients/c-uuid":
+			w.WriteHeader(http.StatusNotFound)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}}
+	a := newTestAdmin(f.server(t))
+	ctx := context.Background()
+
+	all, err := a.ListGroups(ctx, "")
+	if err != nil || len(all) != 2 {
+		t.Fatalf("ListGroups = %+v, %v", all, err)
+	}
+	g, err := a.FindGroupByName(ctx, "business-operators")
+	if err != nil || g.ID != "g-ops" {
+		t.Fatalf("FindGroupByName = %+v, %v", g, err)
+	}
+	if _, err := a.FindGroupByName(ctx, "missing"); !errors.Is(err, ErrGroupNotFound) {
+		t.Fatalf("want ErrGroupNotFound, got %v", err)
+	}
+	ug, err := a.UserGroups(ctx, "u1")
+	if err != nil || len(ug) != 1 || ug[0].Name != "business-operators" {
+		t.Fatalf("UserGroups = %+v, %v", ug, err)
+	}
+	if _, err := a.UserGroups(ctx, "ghost"); !errors.Is(err, ErrUserNotFound) {
+		t.Fatalf("want ErrUserNotFound, got %v", err)
+	}
+	if err := a.AddUserToGroup(ctx, "u1", "g-ops"); err != nil {
+		t.Fatalf("AddUserToGroup: %v", err)
+	}
+	if err := a.RemoveUserFromGroup(ctx, "u1", "g-ops"); err != nil {
+		t.Fatalf("RemoveUserFromGroup: %v", err)
+	}
+	if err := a.AddUserToGroup(ctx, "ghost", "g-ops"); !errors.Is(err, ErrUserNotFound) {
+		t.Fatalf("want ErrUserNotFound, got %v", err)
+	}
+	if len(joined) != 2 || joined[0] != "add:g-ops" || joined[1] != "del:g-ops" {
+		t.Fatalf("joined = %v", joined)
+	}
+	gr, err := a.GroupClientRoles(ctx, "g-ops", "c-uuid")
+	if err != nil || len(gr) != 1 || gr[0].Name != "user:business:operator" {
+		t.Fatalf("GroupClientRoles = %+v, %v", gr, err)
+	}
+	if _, err := a.GroupClientRoles(ctx, "missing", "c-uuid"); !errors.Is(err, ErrGroupNotFound) {
+		t.Fatalf("want ErrGroupNotFound, got %v", err)
+	}
+}

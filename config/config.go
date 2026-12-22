@@ -281,6 +281,13 @@ func (a AppConfig) IsProduction() bool {
 	return strings.EqualFold(a.Env, "production")
 }
 
+// AdminConfigured reports whether Keycloak Admin REST credentials are fully configured,
+// independently of AccountFlowsEnabled (so back-office modules can use AdminClient even when
+// self-service account flows are disabled).
+func (k KeycloakConfig) AdminConfigured() bool {
+	return k.AdminURL != "" && k.Realm != "" && k.AdminClientID != "" && k.AdminClientSecret != ""
+}
+
 func (d DBConfig) DSN() string {
 	parts := []string{
 		"host=" + d.Host,

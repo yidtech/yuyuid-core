@@ -139,12 +139,13 @@ func ErrorHandler(c *fiber.Ctx, err error) error {
 		})
 	}
 
-	slog.Error("unhandled error", "error", err, "path", c.Path())
+	slog.Error("unhandled error", "error", err, "path", c.Path(), "requestId", c.Locals("requestId"))
 	return JSON(c, fiber.StatusInternalServerError, Envelope{
 		Schema: Schema{
-			Message: err.Error(),
+			Message: Msg(c, "general.internal.error", nil),
 			Code:    CodeInternal,
 		},
+		Data: nil,
 	})
 }
 
@@ -159,6 +160,6 @@ func writeAPIError(c *fiber.Ctx, apiErr *APIError) error {
 			Errors:  errBody,
 			Message: Msg(c, apiErr.Message, apiErr.Params),
 		},
-		Data: nil,
+		Data: apiErr.Data,
 	})
 }

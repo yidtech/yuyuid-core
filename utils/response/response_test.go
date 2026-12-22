@@ -78,3 +78,71 @@ func TestRegisterErrorMapper(t *testing.T) {
 		t.Fatalf("status = %d, want 404", resp.StatusCode)
 	}
 }
+
+func TestAPIErrorWithData(t *testing.T) {
+	app := fiber.New(fiber.Config{ErrorHandler: ErrorHandler})
+	app.Get("/conflict", func(c *fiber.Ctx) error {
+		return Conflict("general.create.conflict").WithData(map[string]any{
+			"key":   "checkin.enabled",
+			"limit": 1,
+		})
+	})
+
+	resp, err := app.Test(httptest.NewRequest(http.MethodGet, "/conflict", nil), -1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != http.StatusConflict {
+		t.Fatalf("status = %d, want 409", resp.StatusCode)
+	}
+	var env struct {
+		Schema Schema         `json:"schema"`
+		Data   map[string]any `json:"data"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&env); err != nil {
+		t.Fatal(err)
+	}
+	if env.Schema.Code != CodeConflict {
+		t.Fatalf("code = %q, want %q", env.Schema.Code, CodeConflict)
+	}
+	if env.Data["key"] != "checkin.enabled" {
+		t.Fatalf("data = %+v, want key=checkin.enabled", env.Data)
+	}
+}
+
+func TestErrorHandlerSanitizesUnhandledErrors(t *testing.T) {
+	app := fiber.New(fiber.Config{ErrorHandler: ErrorHandler})
+	app.Get("/boom", func(c *fiber.Ctx) error {
+		return errors.New("pq: duplicate key value violates unique constraint secret_idx")
+	})
+
+	req := httptest.NewRequest(http.MethodGet, "/boom", nil)
+	req.Header.Set("Accept-Language", "id")
+	resp, err := app.Test(req, -1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != http.StatusInternalServerError {
+		t.Fatalf("status = %d, want 500", resp.StatusCode)
+	}
+	var env struct {
+		Schema Schema `json:"schema"`
+		Data   any    `json:"data"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&env); err != nil {
+		t.Fatal(err)
+	}
+	if env.Schema.Code != CodeInternal {
+		t.Fatalf("code = %q, want %q", env.Schema.Code, CodeInternal)
+	}
+	if env.Schema.Message != "Terjadi kesalahan internal. Silakan coba lagi nanti." {
+		t.Fatalf("unexpected message: %q", env.Schema.Message)
+	}
+	if env.Data != nil {
+		t.Fatalf("expected data=nil, got %v", env.Data)
+	}
+}
