@@ -7,7 +7,10 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/gofiber/fiber/v2"
+
 	"github.com/YIDTech/yuyuid-core/config"
+	"github.com/YIDTech/yuyuid-core/platform/keycloak"
 )
 
 func TestCORSPreflightAllowsStandardAndExtraHeaders(t *testing.T) {
@@ -45,5 +48,52 @@ func TestCORSPreflightAllowsStandardAndExtraHeaders(t *testing.T) {
 	}
 	if got := resp.Header.Get("Access-Control-Allow-Origin"); got != "http://localhost:4001" {
 		t.Fatalf("Access-Control-Allow-Origin = %q, want http://localhost:4001", got)
+	}
+}
+
+type probeModule struct{}
+
+func (probeModule) RegisterRoutes(fiber.Router) {}
+
+func TestAdminClientInitializedWhenAdminConfiguredWithoutAccountFlows(t *testing.T) {
+	orig := append([]ModuleFactory(nil), registry...)
+	registry = nil
+	t.Cleanup(func() {
+		registry = orig
+	})
+
+	var captured *keycloak.AdminClient
+	Register(func(d Deps) Module {
+		captured = d.Admin
+		return probeModule{}
+	})
+
+	cfg := &config.Config{
+		App:  config.AppConfig{Name: "test-service", Env: "development", CORSAllowOrigins: "*"},
+		Auth: config.AuthConfig{Mode: config.AuthModeDev},
+		Keycloak: config.KeycloakConfig{
+			AccountFlowsEnabled: false,
+			AdminURL:            "http://127.0.0.1:8080",
+			Realm:               "yuyuid",
+			AdminClientID:       "invitation-admin",
+			AdminClientSecret:   "s3cret",
+		},
+	}
+
+	if _, err := NewApp(cfg, slog.Default(), nil, nil); err != nil {
+		t.Fatalf("NewApp: %v", err)
+	}
+	if captured == nil {
+		t.Fatal("expected Deps.Admin to be initialized when Keycloak admin credentials are configured")
+	}
+
+	// Without secret (e.g. default local .env.example), AdminClient stays nil.
+	captured = nil
+	cfg.Keycloak.AdminClientSecret = ""
+	if _, err := NewApp(cfg, slog.Default(), nil, nil); err != nil {
+		t.Fatalf("NewApp without secret: %v", err)
+	}
+	if captured != nil {
+		t.Fatal("expected Deps.Admin to be nil when admin credentials are incomplete")
 	}
 }

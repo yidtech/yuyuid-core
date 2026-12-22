@@ -92,7 +92,7 @@ func NewAppWithOptions(cfg *config.Config, log *slog.Logger, db *gorm.DB, rdb *p
 	}
 
 	var admin *keycloak.AdminClient
-	if cfg.Keycloak.AccountFlowsEnabled {
+	if cfg.Keycloak.AccountFlowsEnabled || cfg.Keycloak.AdminConfigured() {
 		admin = keycloak.NewAdminClient(keycloak.AdminConfig{
 			BaseURL:      cfg.Keycloak.AdminURL,
 			Realm:        cfg.Keycloak.Realm,

@@ -129,3 +129,24 @@ func TestLoadWithOptions(t *testing.T) {
 		t.Fatalf("expected custom validator error, got %v", err)
 	}
 }
+
+func TestKeycloakAdminConfigured(t *testing.T) {
+	full := KeycloakConfig{
+		AdminURL:          "http://127.0.0.1:8080",
+		Realm:             "yuyuid",
+		AdminClientID:     "invitation-admin",
+		AdminClientSecret: "secret",
+	}
+	if !full.AdminConfigured() {
+		t.Fatal("expected AdminConfigured() == true when all 4 fields are set")
+	}
+	missingSecret := full
+	missingSecret.AdminClientSecret = ""
+	if missingSecret.AdminConfigured() {
+		t.Fatal("expected AdminConfigured() == false when secret is empty")
+	}
+	empty := KeycloakConfig{}
+	if empty.AdminConfigured() {
+		t.Fatal("expected AdminConfigured() == false for empty config")
+	}
+}

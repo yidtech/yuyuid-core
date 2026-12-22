@@ -18,6 +18,7 @@
   "general.delete.success": "Data berhasil dihapus.",
   "general.delete.failure": "Data tidak dapat dihapus. Silakan coba lagi.",
   "general.validation.failure": "Validasi gagal.",
+  "general.internal.error": "Terjadi kesalahan internal. Silakan coba lagi nanti.",
   "general.rate_limit.exceeded": "Terlalu banyak permintaan, silakan coba lagi nanti.",
   "auth.headers.token.notfound": "Token otorisasi tidak ditemukan.",
   "auth.credential.invalid": "Token akses tidak valid atau sudah kedaluwarsa.",

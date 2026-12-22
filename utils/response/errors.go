@@ -12,6 +12,7 @@ type APIError struct {
 	Message string
 	Params  dictionary.Params
 	Fields  map[string]string
+	Data    any
 }
 
 func (e *APIError) Error() string {
@@ -33,6 +34,13 @@ func (e *APIError) WithFields(fields map[string]string) *APIError {
 
 func (e *APIError) WithParams(params dictionary.Params) *APIError {
 	e.Params = params
+	return e
+}
+
+// WithData attaches a structured error payload to the response `data` field
+// (e.g. conflict details or quota metadata).
+func (e *APIError) WithData(data any) *APIError {
+	e.Data = data
 	return e
 }
 

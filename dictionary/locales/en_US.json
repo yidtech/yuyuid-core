@@ -18,6 +18,7 @@
   "general.delete.success": "Your data has been deleted successfully.",
   "general.delete.failure": "We couldn't delete your data. Please try again.",
   "general.validation.failure": "Validation failed.",
+  "general.internal.error": "An unexpected internal error occurred. Please try again later.",
   "general.rate_limit.exceeded": "Too many requests, please try again later.",
   "auth.headers.token.notfound": "Authorization token is missing.",
   "auth.credential.invalid": "Invalid or expired access token.",
