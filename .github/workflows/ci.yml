@@ -1,0 +1,60 @@
+name: CI
+
+on:
+  pull_request:
+    branches: [development, main, "release/*"]
+  push:
+    branches: [development, main, "release/*"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    name: Format, lint, test
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Setup Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Download Go modules
+        id: deps
+        run: go mod download
+
+      - name: Format check
+        if: ${{ !cancelled() && steps.deps.outcome == 'success' }}
+        run: |
+          unformatted=$(gofmt -l .)
+          if [ -n "$unformatted" ]; then
+            echo "::error::These files are not formatted; run gofmt -w on them:"
+            echo "$unformatted"
+            exit 1
+          fi
+
+      - name: Vet
+        if: ${{ !cancelled() && steps.deps.outcome == 'success' }}
+        run: go vet ./...
+
+      - name: Lint
+        if: ${{ !cancelled() && steps.deps.outcome == 'success' }}
+        uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9.3.0
+        with:
+          version: v2.16.0
+          args: --timeout=5m
+
+      - name: Test
+        if: ${{ !cancelled() && steps.deps.outcome == 'success' }}
+        run: go test -mod=readonly -race -count=1 ./...

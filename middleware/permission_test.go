@@ -57,6 +57,49 @@ func TestRequirePermission(t *testing.T) {
 	}
 }
 
+func TestRequireAnyPermissionAndHasAnyPermission(t *testing.T) {
+	v := stubVerifier{
+		"billing": keycloak.VerifiedClaims{Sub: "u1", ResourceRoles: map[string][]string{"invitation-api": {"bo.billing.read"}}},
+		"voucher": keycloak.VerifiedClaims{Sub: "u2", ResourceRoles: map[string][]string{"invitation-api": {"bo.voucher.manage"}}},
+		"other":   keycloak.VerifiedClaims{Sub: "u3", ResourceRoles: map[string][]string{"invitation-api": {"bo.user.read"}}},
+		"none":    keycloak.VerifiedClaims{Sub: "u4"},
+	}
+	app := newTestApp()
+	ok := func(c *fiber.Ctx) error {
+		if !HasAnyPermission(c, "bo.billing.read", "bo.voucher.manage") {
+			t.Fatal("HasAnyPermission should be true inside guarded handler")
+		}
+		return response.OK(c, response.Schema{Message: "general.success"}, nil)
+	}
+	app.Get("/vouchers", RequireAuth(permCfg(), nil, v), RequireAnyPermission("bo.billing.read", "bo.voucher.manage"), ok)
+	app.Get("/open", RequireAuth(permCfg(), nil, v), RequireAnyPermission(), func(c *fiber.Ctx) error {
+		return c.SendStatus(204)
+	})
+	app.Get("/noauth", RequireAnyPermission("bo.billing.read"), ok)
+
+	for _, tc := range []struct {
+		path, token string
+		status      int
+	}{
+		{"/vouchers", "billing", 200},
+		{"/vouchers", "voucher", 200},
+		{"/vouchers", "other", 403},
+		{"/vouchers", "none", 403},
+		{"/open", "none", 204},
+	} {
+		status, env := do(t, app, tc.path, map[string]string{"Authorization": "Bearer " + tc.token})
+		if status != tc.status {
+			t.Fatalf("%s as %s: got %d, want %d", tc.path, tc.token, status, tc.status)
+		}
+		if status == 403 && env.Schema.Code != response.CodeForbidden {
+			t.Fatalf("%s as %s: code = %q, want %q", tc.path, tc.token, env.Schema.Code, response.CodeForbidden)
+		}
+	}
+	if status, _ := do(t, app, "/noauth", nil); status != 401 {
+		t.Fatalf("without RequireAuth: got %d, want 401", status)
+	}
+}
+
 func TestPermissionsIgnoredWithoutResourceClient(t *testing.T) {
 	v := stubVerifier{"t": keycloak.VerifiedClaims{Sub: "u1", ResourceRoles: map[string][]string{"invitation-api": {"invitation.read"}}}}
 	app := newTestApp()

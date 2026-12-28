@@ -23,10 +23,43 @@ type TokenVerifier interface {
 	Verify(ctx context.Context, rawToken string) (keycloak.VerifiedClaims, error)
 }
 
+// UserValidator runs after token verification (and ensureUser when db != nil) to enforce
+// service-specific account checks (e.g. rejecting users with status = 'suspended').
+// Returning a non-nil error aborts the request through Fiber's ErrorHandler.
+type UserValidator func(ctx context.Context, db *gorm.DB, p *Principal) error
+
+// AuthOption customizes RequireAuthWithOptions.
+type AuthOption func(*authOptions)
+
+type authOptions struct {
+	validators []UserValidator
+}
+
+// WithUserValidator appends a custom user validator to RequireAuthWithOptions.
+func WithUserValidator(fn UserValidator) AuthOption {
+	return func(o *authOptions) {
+		if fn != nil {
+			o.validators = append(o.validators, fn)
+		}
+	}
+}
+
 // RequireAuth authenticates requests in "keycloak" mode (verified RS256 access
 // token, identity = sub) or "dev" mode (local only). When db is non-nil, it
 // ensures the user row exists in PostgreSQL and rejects soft-deleted accounts.
 func RequireAuth(cfg *config.Config, db *gorm.DB, verifier TokenVerifier) fiber.Handler {
+	return RequireAuthWithOptions(cfg, db, verifier)
+}
+
+// RequireAuthWithOptions is like RequireAuth but accepts optional AuthOption hooks
+// (such as WithUserValidator to reject suspended accounts).
+func RequireAuthWithOptions(cfg *config.Config, db *gorm.DB, verifier TokenVerifier, opts ...AuthOption) fiber.Handler {
+	var ao authOptions
+	for _, opt := range opts {
+		if opt != nil {
+			opt(&ao)
+		}
+	}
 	return func(c *fiber.Ctx) error {
 		var principal *Principal
 
@@ -51,6 +84,12 @@ func RequireAuth(cfg *config.Config, db *gorm.DB, verifier TokenVerifier) fiber.
 			}
 			if deleted {
 				return response.Unauthorized("auth.credential.invalid")
+			}
+		}
+
+		for _, validate := range ao.validators {
+			if err := validate(c.UserContext(), db, principal); err != nil {
+				return err
 			}
 		}
 
@@ -90,10 +129,39 @@ func RequirePermission(keys ...string) fiber.Handler {
 	}
 }
 
+// RequireAnyPermission guards a route by permissions where holding at least one
+// of the listed keys grants access (OR semantics). Chain it after RequireAuth.
+func RequireAnyPermission(keys ...string) fiber.Handler {
+	return func(c *fiber.Ctx) error {
+		u := User(c)
+		if u == nil {
+			return response.Unauthorized("auth.headers.token.notfound")
+		}
+		if len(keys) == 0 || HasAnyPermission(c, keys...) {
+			return c.Next()
+		}
+		return response.Forbidden("auth.permission.denied")
+	}
+}
+
 // HasPermission reports whether the authenticated caller holds the permission key.
 func HasPermission(c *fiber.Ctx, key string) bool {
 	u := User(c)
 	return u != nil && slices.Contains(u.Permissions, key)
+}
+
+// HasAnyPermission reports whether the authenticated caller holds at least one of the keys.
+func HasAnyPermission(c *fiber.Ctx, keys ...string) bool {
+	u := User(c)
+	if u == nil {
+		return false
+	}
+	for _, k := range keys {
+		if slices.Contains(u.Permissions, k) {
+			return true
+		}
+	}
+	return false
 }
 
 func authFailure(c *fiber.Ctx, err error) error {
