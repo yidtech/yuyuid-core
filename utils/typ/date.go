@@ -38,14 +38,14 @@ func (d Date) String() string {
 	if d.Time.IsZero() {
 		return ""
 	}
-	return d.Time.Format(Layout)
+	return d.Format(Layout)
 }
 
 func (d Date) MarshalJSON() ([]byte, error) {
 	if d.Time.IsZero() {
 		return []byte("null"), nil
 	}
-	return json.Marshal(d.Time.Format(Layout))
+	return json.Marshal(d.Format(Layout))
 }
 
 func (d *Date) UnmarshalJSON(data []byte) error {
@@ -77,7 +77,7 @@ func (d Date) Value() (driver.Value, error) {
 	if d.Time.IsZero() {
 		return nil, nil
 	}
-	return d.Time.Format(Layout), nil
+	return d.Format(Layout), nil
 }
 
 func (d *Date) Scan(value any) error {
