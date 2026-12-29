@@ -53,6 +53,7 @@ type Envelope struct {
 	Schema     Schema `json:"schema"`
 	Data       any    `json:"data"`
 	Pagination any    `json:"pagination,omitempty"`
+	Meta       any    `json:"meta,omitempty"`
 }
 
 func JSON(c *fiber.Ctx, status int, env Envelope) error {
@@ -103,6 +104,20 @@ func List(c *fiber.Ctx, data any, pagination any, message string, params ...dict
 		},
 		Data:       data,
 		Pagination: pagination,
+	})
+}
+
+// ListWithMeta writes a paginated list envelope that also includes top-level metadata
+// (e.g. aggregate counts or totals alongside the page items).
+func ListWithMeta(c *fiber.Ctx, data any, pagination any, meta any, message string, params ...dictionary.Params) error {
+	return JSON(c, fiber.StatusOK, Envelope{
+		Schema: Schema{
+			Code:    CodeSuccess,
+			Message: Msg(c, message, firstParams(params)),
+		},
+		Data:       data,
+		Pagination: pagination,
+		Meta:       meta,
 	})
 }
 

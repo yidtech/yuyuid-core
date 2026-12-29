@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/gofiber/fiber/v2"
+	"gorm.io/gorm"
 
 	"github.com/YIDTech/yuyuid-core/config"
 	"github.com/YIDTech/yuyuid-core/platform/keycloak"
@@ -164,3 +165,27 @@ func TestDevModeReadsKeycloakClaims(t *testing.T) {
 }
 
 func b64(s string) string { return base64.RawURLEncoding.EncodeToString([]byte(s)) }
+
+func TestRequireAuthWithUserValidator(t *testing.T) {
+	v := stubVerifier{
+		"active":    keycloak.VerifiedClaims{Sub: "u-active"},
+		"suspended": keycloak.VerifiedClaims{Sub: "u-suspended"},
+	}
+	checkStatus := WithUserValidator(func(_ context.Context, _ *gorm.DB, p *Principal) error {
+		if p.UserID == "u-suspended" {
+			return response.Forbidden("auth.account.suspended")
+		}
+		return nil
+	})
+	app := newTestApp()
+	app.Get("/me", RequireAuthWithOptions(keycloakCfg(), nil, v, checkStatus), func(c *fiber.Ctx) error {
+		return response.OK(c, response.Schema{Message: "general.success"}, fiber.Map{"id": User(c).UserID})
+	})
+
+	if status, _ := do(t, app, "/me", map[string]string{"Authorization": "Bearer active"}); status != 200 {
+		t.Fatalf("active user got %d, want 200", status)
+	}
+	if status, env := do(t, app, "/me", map[string]string{"Authorization": "Bearer suspended"}); status != 403 || env.Schema.Code != response.CodeForbidden {
+		t.Fatalf("suspended user got %d %s, want 403 %s", status, env.Schema.Code, response.CodeForbidden)
+	}
+}

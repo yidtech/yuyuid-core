@@ -146,3 +146,48 @@ func TestErrorHandlerSanitizesUnhandledErrors(t *testing.T) {
 		t.Fatalf("expected data=nil, got %v", env.Data)
 	}
 }
+
+func TestListWithMetaAndOmitEmptyMeta(t *testing.T) {
+	app := fiber.New(fiber.Config{ErrorHandler: ErrorHandler})
+	app.Get("/plain", func(c *fiber.Ctx) error {
+		return List(c, []string{"a"}, map[string]int{"page": 1, "limit": 20, "total": 1}, "general.list.success")
+	})
+	app.Get("/meta", func(c *fiber.Ctx) error {
+		return ListWithMeta(
+			c,
+			[]string{"a", "b"},
+			map[string]int{"page": 1, "limit": 20, "total": 2},
+			map[string]any{"status": map[string]int{"active": 1, "inactive": 1}},
+			"general.list.success",
+		)
+	})
+
+	resp, err := app.Test(httptest.NewRequest(http.MethodGet, "/plain", nil), -1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	var plain map[string]any
+	if err := json.NewDecoder(resp.Body).Decode(&plain); err != nil {
+		t.Fatal(err)
+	}
+	if _, exists := plain["meta"]; exists {
+		t.Fatalf("expected meta omitted when nil, got %+v", plain)
+	}
+
+	resp2, err := app.Test(httptest.NewRequest(http.MethodGet, "/meta", nil), -1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp2.Body.Close()
+	var withMeta struct {
+		Data []string       `json:"data"`
+		Meta map[string]any `json:"meta"`
+	}
+	if err := json.NewDecoder(resp2.Body).Decode(&withMeta); err != nil {
+		t.Fatal(err)
+	}
+	if len(withMeta.Data) != 2 || withMeta.Meta["status"] == nil {
+		t.Fatalf("unexpected ListWithMeta response: %+v", withMeta)
+	}
+}

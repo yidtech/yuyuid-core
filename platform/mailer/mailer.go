@@ -94,10 +94,10 @@ func (m *SMTPMailer) Send(ctx context.Context, msg Message) error {
 	_ = conn.SetDeadline(deadline)
 	c, err := smtp.NewClient(conn, m.cfg.Host)
 	if err != nil {
-		conn.Close()
+		_ = conn.Close()
 		return errors.New("mailer: smtp greeting failed")
 	}
-	defer c.Close()
+	defer func() { _ = c.Close() }()
 
 	if ok, _ := c.Extension("STARTTLS"); ok {
 		if err := c.StartTLS(&tls.Config{ServerName: m.cfg.Host, MinVersion: tls.VersionTLS12}); err != nil {
